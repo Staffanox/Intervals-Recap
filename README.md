@@ -12,31 +12,39 @@ You get a single HTML file that opens in any browser. You can scroll through it 
 - ⛰️ Passes & summits you reached (from OpenStreetMap)
 - ❤️ Heart rate, power, feel/RPE, gear and recovery (sleep, HRV, resting HR)
 - 🤓 Fun facts, your athlete persona, and a share studio for Instagram-ready images
+- 👤 Your intervals.icu profile photo on the intro, the outro and the share card
 - 🎨 4 designs (Classic, Aurora, Editorial, Bold) in 🇬🇧 English or 🇩🇪 German
 
 ---
 
 ## 1. Get your data
 
-1. **FIT files (required):** In intervals.icu, open **Settings** and use the bulk download of your activity files. You get a ZIP file named like `i123456_fit_files.zip`. Other `.fit` / `.fit.gz` files work too, e.g. from Garmin, Wahoo or a Strava bulk export. GPX/TCX files are not supported.
-2. **API key (optional, but recommended):** intervals.icu › **Settings** › **Developer Settings** › API key. With the key you also get races, feel/RPE, gear, wellness (sleep, HRV, resting HR) and eFTP. The key is only used for these requests and is never saved.
+You need **one** of these two. The API key is the easier and better option.
+
+1. **API key (recommended, no export needed):** intervals.icu › **Settings** › **Developer Settings** › API key.
+   - The tool loads everything directly from intervals.icu: all your activities, races, feel/RPE, gear, wellness (sleep, HRV, resting HR), eFTP and your profile photo.
+   - Detailed files (GPS, heart rate, power) are downloaded once for the year you pick and then cached. Other years are compared using intervals.icu's activity summaries.
+   - The key is only used for these requests and is never saved.
+2. **FIT files (without API key):** In intervals.icu, open **Settings** and use the bulk download of your activity files. You get a ZIP file named like `i123456_fit_files.zip`.
+   - Other `.fit` / `.fit.gz` files work too, e.g. from Garmin, Wahoo or a Strava bulk export. GPX/TCX files are not supported.
+   - **Using both:** activities imported into intervals.icu from Strava can't be read via the API. If you also put a FIT export into the folder, they are added automatically.
 
 ## 2. Create your review – pick one way
 
 ### A) In the browser with Google Colab (nothing to install, no programming needed)
 
 1. Open **[Intervals_Wrapped.ipynb in Google Colab](https://colab.research.google.com/github/YOUR-GITHUB-NAME/intervals-wrapped/blob/main/Intervals_Wrapped.ipynb)**. You need a Google account.
-2. Click ▶ on the four steps one after another: settings, upload ZIP, create, download.
+2. Click ▶ on the steps one after another: settings, API key (or upload your FIT ZIP instead), create, download.
 3. Open the downloaded `.html` file in your browser.
 
 ### B) Double-click on your computer (Windows / Mac)
 
 1. Download this project (**Code › Download ZIP**) and unpack it.
-2. Put your FIT ZIP from step 1 **into the same folder**.
+2. Only if you **don't** use an API key: put your FIT ZIP **into the same folder**.
 3. Double-click
    - **Windows:** `Start (Windows).bat`
    - **Mac:** `Start (Mac).command`
-4. Answer the questions: language, design, API key (optional) and year. Pressing Enter accepts the default.
+4. Answer the questions: language, design, API key and year. Pressing Enter accepts the default.
 5. The review opens in your browser automatically. The HTML file is saved in the same folder.
 
 You need **Python 3.8 or newer**, but no extra packages.
@@ -77,20 +85,22 @@ The output is `Year_in_Review_<year>.html`, or `Jahresrueckblick_<year>.html` in
 
 ## Good to know
 
-- **The first run can take up to ~10 minutes.** Place names and summits are looked up once in OpenStreetMap (rate-limited) and then cached in `.recap_cache/` and `.recap_geocache.json`. Later runs take seconds.
-- **Privacy:** your FIT files are analysed locally. Online lookups only go to OpenStreetMap (place names, summits), to intervals.icu (with your API key), and to Esri/Google Fonts/unpkg (map tiles, fonts, map library) when you view the page.
+- **The first run can take up to ~10 minutes.** Activities are downloaded and place names and summits are looked up once in OpenStreetMap (rate-limited). Everything is then cached in `.recap_cache/` and `.recap_geocache.json`, so later runs take seconds.
+- **No internet or no key on a later run?** Just press Enter at the API-key prompt and the last downloaded intervals.icu data is used.
+- **Privacy:** your data is analysed locally. Online lookups only go to OpenStreetMap (place names, summits), to intervals.icu (with your API key), and to Esri/Google Fonts/unpkg (map tiles, fonts, map library) when you view the page.
 - ⚠️ **Before you share the HTML publicly:** it contains your GPS tracks, and with them likely where you live and work. To share publicly, use the **share studio** at the end of the review instead: it creates an image with just the stats you choose. Pick a motif without the map if you don't want to show your tracks.
 - **Missing slides?** Races, feel/RPE, gear and recovery only appear if you entered the API key and have that data in intervals.icu. The console lists which slides were hidden and why.
-- **"No FIT files found":** put the ZIP or a folder with `.fit` files next to `intervals_recap.py`, or pass its path as an argument.
+- **"No data":** enter your API key, or put the ZIP or a folder with `.fit` files next to `intervals_recap.py` (or pass its path as an argument).
 
 ---
 
 ## 🇩🇪 Kurzanleitung auf Deutsch
 
-1. **Daten holen:** In intervals.icu unter **Settings** alle Aktivitätsdateien herunterladen. Du bekommst eine ZIP wie `i123456_fit_files.zip`.
-   Optional den **API-Key** besorgen (Settings › Developer Settings). Damit kommen Wettkämpfe, Gefühl/RPE, Material, Wellness und eFTP dazu.
-2. **Ohne Installation:** das [Colab-Notebook](https://colab.research.google.com/github/YOUR-GITHUB-NAME/intervals-wrapped/blob/main/Intervals_Wrapped.ipynb) öffnen und die vier Schritte nacheinander mit ▶ starten. Unter *Settings* „Deutsch“ wählen.
-3. **Auf dem eigenen Rechner:** die ZIP in diesen Ordner legen und `Start (Windows).bat` bzw. `Start (Mac).command` doppelklicken.
+1. **Daten:** Am einfachsten mit dem **API-Key** (intervals.icu › Settings › Developer Settings).
+   Damit lädt das Tool alle Aktivitäten direkt, inklusive Wettkämpfe, Gefühl/RPE, Material, Wellness, eFTP und Profilbild. Ein Export ist nicht nötig.
+   Ohne Key: in intervals.icu unter **Settings** alle Aktivitätsdateien als ZIP herunterladen.
+2. **Ohne Installation:** das [Colab-Notebook](https://colab.research.google.com/github/YOUR-GITHUB-NAME/intervals-wrapped/blob/main/Intervals_Wrapped.ipynb) öffnen und die Schritte nacheinander mit ▶ starten. Unter *Settings* „Deutsch“ wählen.
+3. **Auf dem eigenen Rechner:** `Start (Windows).bat` bzw. `Start (Mac).command` doppelklicken und den API-Key eingeben. Ohne Key vorher die ZIP in diesen Ordner legen.
    Im Startmenü **[2] Deutsch** wählen, dann ein Design. Mit Enter übernimmst du den Standard.
 4. Per Kommandozeile: `python3 intervals_recap.py --lang de`.
    Soll Deutsch immer der Standard sein, oben im Skript `LANGUAGE = "de"` setzen.

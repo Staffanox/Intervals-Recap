@@ -4,8 +4,9 @@
 Intervals.icu Jahresrückblick ("Wrapped") – Generator
 ======================================================
 
-Liest alle FIT-Dateien (z. B. Export von intervals.icu) ein und erzeugt eine
-interaktive, animierte HTML-Seite mit einem detaillierten Jahresrückblick.
+Erzeugt eine interaktive, animierte HTML-Seite mit einem detaillierten Jahresrückblick.
+Datenquelle: bevorzugt direkt intervals.icu per API-Key (alle Aktivitäten, Profilbild, Wellness …),
+ohne Key die FIT-Dateien (z. B. Export von intervals.icu) neben dem Skript.
 
 Benutzung:
     python3 intervals_recap.py                         # sucht FIT-Dateien neben dem Skript
@@ -14,8 +15,9 @@ Benutzung:
 
 Wichtige Optionen (siehe --help):
     --year / --all-years   Jahr wählen (Standard: aktuelles Jahr) bzw. alle Jahre erzeugen
-    --api-key KEY          intervals.icu-API-Key (wird sonst beim Start abgefragt): Wettkämpfe (Race-Markierung),
-                           Gefühl/RPE, Material, Wellness (Ruhepuls, HRV, Schlaf, Gewicht) und eFTP
+    --api-key KEY          intervals.icu-API-Key (wird sonst beim Start abgefragt): lädt alle Aktivitäten direkt
+                           (FIT-Dateien gecacht in .recap_cache/fit_<id>/), Profilbild, Wettkämpfe, Gefühl/RPE,
+                           Material, Wellness (Ruhepuls, HRV, Schlaf, Gewicht) und eFTP
     --goal NAME --goal-date JJJJ-MM-TT   Triathlon-Saisonziel für die Folie „Road to …“
     --race / --no-race IDS  Aktivitäts-IDs zusätzlich als/nicht als Wettkampf werten
     --show-all             Alle Folien und Kacheln anzeigen (ohne Kürzung)
@@ -81,7 +83,8 @@ FUNFACTS_SHOWN = ["Blut gepumpt", "Schweiß (geschätzt)", "Kurbelumdrehungen", 
                   "um die Erde", "der Tour de France", "Bahnen à 25 m", "Pausenzeit", "Herr der Ringe (Extended)",
                   "frühester Start", "kälteste Einheit", "Smartphone-Akkus", "virtuelle Kilometer"]
 
-INTERVALS_API = "https://intervals.icu/api/v1/athlete/%s/activities"
+INTERVALS_BASE = os.environ.get("INTERVALS_BASE_URL", "https://intervals.icu").rstrip("/")
+INTERVALS_API = INTERVALS_BASE + "/api/v1/athlete/%s/activities"
 IV = {}  # Daten aus der intervals.icu-API: {"acts": {id: {...}}, "wellness": {datum: {...}}, "gear": [...]}
 SUMMITS = {}
 
@@ -1164,13 +1167,26 @@ IV_TYPES = {
 IV_GROUP = {t: g for g, ts in IV_TYPES.items() for t in ts}
 
 
+def _iv_req(url, auth, method="GET", timeout=60):
+    req = urllib.request.Request(url, method=method, headers={"Authorization": "Basic " + auth, "User-Agent": GEOCODE_UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
 def _iv_get(url, auth):
-    req = urllib.request.Request(url, headers={"Authorization": "Basic " + auth, "User-Agent": GEOCODE_UA})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return json.loads(_iv_req(url, auth).decode("utf-8"))
 
 
-def fetch_intervals_meta(athlete, key, years, cache_dir, offline=False):
+def _iv_meta(a):
+    g = a.get("gear") or {}
+    return {"race": bool(a.get("race") or a.get("sub_type") == "RACE"), "name": a.get("name") or "",
+            "type": a.get("type") or "", "rpe": a.get("icu_rpe") or a.get("perceived_exertion"),
+            "feel": a.get("feel"), "gear": g.get("id"), "gear_name": g.get("name"),
+            "eftp": a.get("icu_rolling_ftp") or a.get("icu_pm_ftp_watts"),
+            "ctl": a.get("icu_ctl"), "atl": a.get("icu_atl")}
+
+
+def fetch_intervals_meta(athlete, key, years, cache_dir, offline=False, prefetched=None):
     """Holt aus intervals.icu: Race-Flag, Name, Typ, RPE, Gefühl, Material, eFTP je Aktivität sowie
     Wellness-Daten und die Material-Liste. Alles wird in .recap_cache/ gecacht (der Key nicht)."""
     import base64
@@ -1185,20 +1201,17 @@ def fetch_intervals_meta(athlete, key, years, cache_dir, offline=False):
     cache = cache or {"v": 2, "acts": {}, "wellness": {}, "gear": []}
     if key and not offline:
         auth = base64.b64encode(("API_KEY:%s" % key).encode()).decode()
-        base = "https://intervals.icu/api/v1/athlete/%s" % athlete
+        base = INTERVALS_BASE + "/api/v1/athlete/%s" % athlete
         try:
+            for a in prefetched or []:
+                if a.get("id") and a.get("type"):
+                    cache["acts"][str(a["id"])] = _iv_meta(a)
             for y in sorted(years):
-                q = urllib.parse.urlencode({"oldest": "%d-01-01" % y, "newest": "%d-12-31T23:59:59" % y})
-                for a in _iv_get(INTERVALS_API % athlete + "?" + q, auth):
-                    if not a.get("id"):
-                        continue
-                    g = a.get("gear") or {}
-                    cache["acts"][str(a["id"])] = {
-                        "race": bool(a.get("race") or a.get("sub_type") == "RACE"), "name": a.get("name") or "",
-                        "type": a.get("type") or "", "rpe": a.get("icu_rpe") or a.get("perceived_exertion"),
-                        "feel": a.get("feel"), "gear": g.get("id"), "gear_name": g.get("name"),
-                        "eftp": a.get("icu_rolling_ftp") or a.get("icu_pm_ftp_watts"),
-                        "ctl": a.get("icu_ctl"), "atl": a.get("icu_atl")}
+                if prefetched is None:
+                    q = urllib.parse.urlencode({"oldest": "%d-01-01" % y, "newest": "%d-12-31T23:59:59" % y})
+                    for a in _iv_get(INTERVALS_API % athlete + "?" + q, auth):
+                        if a.get("id"):
+                            cache["acts"][str(a["id"])] = _iv_meta(a)
                 try:
                     q = urllib.parse.urlencode({"oldest": "%d-01-01" % y, "newest": "%d-12-31" % y})
                     for w in _iv_get(base + "/wellness?" + q, auth):
@@ -1250,6 +1263,273 @@ def apply_intervals_meta(acts, meta):
             a["g"] = g
         if m.get("type", "").startswith("Virtual"):
             a["indoor"] = True
+
+
+# --------------------------------------------------------------------------------------
+# intervals.icu als Hauptquelle (mit API-Key): Profil, alle Aktivitäten, FIT-Dateien
+# --------------------------------------------------------------------------------------
+
+API_FIELDS = ("id,name,type,sub_type,race,start_date,start_date_local,moving_time,elapsed_time,distance,"
+              "total_elevation_gain,total_elevation_loss,average_heartrate,max_heartrate,icu_average_watts,"
+              "icu_weighted_avg_watts,icu_ftp,icu_training_load,icu_intensity,icu_joules,calories,max_speed,"
+              "average_cadence,trainer,average_temp,min_temp,max_temp,max_altitude,icu_lap_count,icu_weight,"
+              "icu_resting_hr,source,file_type,stream_types,icu_rpe,perceived_exertion,feel,gear,icu_rolling_ftp,"
+              "icu_pm_ftp_watts,icu_ctl,icu_atl,pool_length")
+
+
+def _iv_auth(key):
+    import base64
+    return base64.b64encode(("API_KEY:%s" % key).encode()).decode()
+
+
+def _fetch_avatar(url):
+    """Profilbild als data:-URI (funktioniert offline und im Share-Studio ohne CORS-Probleme)."""
+    import base64
+    if not url:
+        return None
+    if url.startswith("/"):
+        url = INTERVALS_BASE + url
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": GEOCODE_UA})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data, ctype = r.read(2_000_001), (r.headers.get("Content-Type") or "").split(";")[0].strip()
+    except Exception:
+        return None
+    if len(data) > 2_000_000 or not data:
+        return None
+    if not ctype.startswith("image/"):
+        ctype = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+    return "data:%s;base64,%s" % (ctype, base64.b64encode(data).decode())
+
+
+def fetch_api_data(athlete, key, cache_dir, offline=False):
+    """Profil + komplette Aktivitätsliste aus intervals.icu. Ohne Key: zuletzt gespeicherte Daten."""
+    os.makedirs(cache_dir, exist_ok=True)
+    ptr = os.path.join(cache_dir, "api_last.json")
+    if not key or offline:
+        try:
+            with open(ptr, encoding="utf-8") as f:
+                last = json.load(f)["id"]
+            with open(os.path.join(cache_dir, "api_%s.json" % last), encoding="utf-8") as f:
+                data = json.load(f)
+            print(L("💾 Nutze gespeicherte intervals.icu-Daten vom %s.", "💾 Using saved intervals.icu data from %s.") % data.get("fetched", "?"))
+            return data
+        except Exception:
+            return None
+    auth = _iv_auth(key)
+    print(L("🔗 Verbinde mit intervals.icu …", "🔗 Connecting to intervals.icu …"))
+    prof = _iv_get("%s/api/v1/athlete/%s" % (INTERVALS_BASE, athlete or "0"), auth)
+    aid = str(prof.get("id") or athlete or "0")
+    profile = {"id": aid, "name": (prof.get("firstname") or prof.get("name") or "").strip(),
+               "full_name": prof.get("name"), "timezone": prof.get("timezone"), "city": prof.get("city"),
+               "country": prof.get("country"), "avatar_url": prof.get("profile_medium")}
+    newest = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    try:
+        q = urllib.parse.urlencode({"oldest": "1990-01-01", "newest": newest, "fields": API_FIELDS})
+        acts = _iv_get(INTERVALS_API % aid + "?" + q, auth)
+    except urllib.error.HTTPError as e:
+        if e.code != 400:
+            raise
+        q = urllib.parse.urlencode({"oldest": "1990-01-01", "newest": newest})
+        acts = _iv_get(INTERVALS_API % aid + "?" + q, auth)
+    profile["avatar"] = _fetch_avatar(profile["avatar_url"])
+    data = {"profile": profile, "acts": acts, "fetched": dt.datetime.now().strftime("%Y-%m-%d %H:%M")}
+    with open(os.path.join(cache_dir, "api_%s.json" % aid), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    with open(ptr, "w", encoding="utf-8") as f:
+        json.dump({"id": aid}, f)
+    data["auth"] = auth
+    usable = sum(1 for a in acts if a.get("type") and a.get("start_date_local"))
+    print(L("✅ intervals.icu: %s · %d Aktivitäten%s", "✅ intervals.icu: %s · %d activities%s") % (
+        profile["full_name"] or profile["name"] or aid, usable, L(" · Profilbild ✓", " · profile photo ✓") if profile["avatar"] else ""))
+    return data
+
+
+def _fit_cache_path(fit_dir, iid):
+    return os.path.join(fit_dir, "%s_.fit.gz" % iid)
+
+
+def _store_fit_blob(data, fit_dir, ids):
+    """Speichert eine FIT-Datei bzw. eine ZIP voller FIT-Dateien im Cache. Liefert die gespeicherten IDs."""
+    def put(iid, raw):
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        if len(raw) < 14 or raw[8:12] != b".FIT":
+            return False
+        with open(_fit_cache_path(fit_dir, iid), "wb") as f:
+            f.write(gzip.compress(raw, 6))
+        return True
+    got = set()
+    if data[:2] == b"PK":
+        import io
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for nm in z.namelist():
+                base = os.path.basename(nm)
+                iid = next((i for i in ids if base == i or base.startswith(i + "_") or base.startswith(i + ".")), None)
+                if iid and put(iid, z.read(nm)):
+                    got.add(iid)
+    elif len(ids) == 1 and put(ids[0], data):
+        got.add(ids[0])
+    return got
+
+
+def download_fits(athlete, auth, ids, fit_dir, offline=False):
+    """Lädt die (von intervals.icu erzeugten) FIT-Dateien – gebündelt als ZIP, sonst einzeln – in den Cache."""
+    from concurrent.futures import ThreadPoolExecutor
+    os.makedirs(fit_dir, exist_ok=True)
+    nofile_path = os.path.join(fit_dir, "_nofile.json")
+    try:
+        with open(nofile_path, encoding="utf-8") as f:
+            nofile = set(json.load(f))
+    except Exception:
+        nofile = set()
+    todo = [i for i in ids if i not in nofile and not os.path.exists(_fit_cache_path(fit_dir, i))]
+    if todo and auth and not offline:
+        print(L("⬇️  Lade %d Aktivitäten aus intervals.icu (einmalig, danach im Cache) …",
+                "⬇️  Downloading %d activities from intervals.icu (once, cached afterwards) …") % len(todo))
+        base = INTERVALS_BASE + "/api/v1/athlete/%s" % athlete
+
+        def single(iid):
+            try:
+                if _store_fit_blob(_iv_req(INTERVALS_BASE + "/api/v1/activity/%s/fit-file" % iid, auth, timeout=120), fit_dir, [iid]):
+                    return iid, True
+                return iid, False
+            except urllib.error.HTTPError as e:
+                return iid, False if e.code in (400, 404, 422) else None
+            except Exception:
+                return iid, None
+        done, CH = 0, 40
+        for k in range(0, len(todo), CH):
+            chunk = todo[k:k + CH]
+            got = set()
+            try:
+                q = urllib.parse.urlencode([("ids", i) for i in chunk])
+                got = _store_fit_blob(_iv_req(base + "/download-fit-files?" + q, auth, method="POST", timeout=300), fit_dir, chunk)
+            except Exception:
+                pass
+            rest = [i for i in chunk if i not in got]
+            if rest:
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    for iid, ok in ex.map(single, rest):
+                        if ok is False:
+                            nofile.add(iid)
+            done += len(chunk)
+            print("   %d/%d" % (done, len(todo)), end="\r", flush=True)
+        print()
+        with open(nofile_path, "w", encoding="utf-8") as f:
+            json.dump(sorted(nofile), f)
+    return [_fit_cache_path(fit_dir, i) for i in ids if os.path.exists(_fit_cache_path(fit_dir, i))]
+
+
+def _iso_dt(s):
+    return dt.datetime.strptime(str(s).replace("Z", "")[:19], "%Y-%m-%dT%H:%M:%S")
+
+
+def activity_from_api(a, athlete_name=None):
+    """Aktivität nur aus der intervals.icu-Zusammenfassung (ohne Streams) – für Vergleichsjahre & manuelle Einträge."""
+    t = a.get("type") or ""
+    g = IV_GROUP.get(t) or ("multi" if t in ("Triathlon", "Duathlon") else "other")
+    loc = _iso_dt(a["start_date_local"])
+    utc = _iso_dt(a["start_date"]) if a.get("start_date") else loc
+    start_utc = int((utc - dt.datetime(1970, 1, 1)).total_seconds())
+    off = int(round((loc - utc).total_seconds() / 900.0) * 900)
+    dur = a.get("moving_time") or a.get("elapsed_time") or 0
+    el = max(a.get("elapsed_time") or 0, dur)
+    virtual = t.startswith("Virtual")
+    indoor = bool(a.get("trainer")) or virtual
+    sport = {"ride": "cycling", "run": "running", "swim": "swimming", "hike": "walking", "strength": "training",
+             "winter": "cross_country_skiing", "water": "rowing"}.get(g, "generic")
+    sub = "virtual_activity" if virtual else ("indoor_cycling" if indoor and g == "ride" else "generic")
+    hr, mhr, cad = a.get("average_heartrate"), a.get("max_heartrate"), a.get("average_cadence")
+    pw, np_, ftp = a.get("icu_average_watts"), a.get("icu_weighted_avg_watts"), a.get("icu_ftp")
+    intensity = a.get("icu_intensity")
+    if_ = intensity / 100.0 if intensity and intensity > 3 else intensity
+    asc = 0 if g == "swim" else (a.get("total_elevation_gain") or 0)
+    mspd = a.get("max_speed")
+    lim = {"ride": 25.0, "run": 8.5, "swim": 3.0, "hike": 5.0, "winter": 35.0}.get(g, 20.0)
+    name = re.sub(r"\s+", " ", a.get("name") or "").strip()
+    return {
+        "id": str(a["id"]), "name": name or GROUPS[g]["label"], "sport": sport, "sub": sub, "g": g,
+        "start_utc": start_utc, "off": off, "date": loc.strftime("%Y-%m-%d"), "time": loc.strftime("%H:%M"),
+        "hour": loc.hour + loc.minute / 60.0, "wd": loc.weekday(),
+        "dur": round(dur), "el": round(el), "dist": round(a.get("distance") or 0, 1),
+        "asc": round(asc), "desc": round(a.get("total_elevation_loss") or 0) if g != "swim" else 0,
+        "hr": round(hr) if hr else None, "mhr": round(mhr) if mhr else None,
+        "pw": round(pw) if pw else None, "mpw": None, "np": round(np_) if np_ else None,
+        "ftp": round(ftp) if ftp else None, "tss": round(a["icu_training_load"], 1) if a.get("icu_training_load") else None,
+        "if": round(if_, 3) if if_ else None, "kj": round(a["icu_joules"] / 1000) if a.get("icu_joules") else None,
+        "kcal": round(a["calories"]) if a.get("calories") else None,
+        "mspd": round(mspd, 2) if mspd and mspd <= lim else None, "cad": round(cad) if cad else None,
+        "revs": round(cad * dur / 60.0) if cad and g in ("ride", "run") else 0,
+        "beats": round(hr * dur / 60.0) if hr else 0, "hrh": [], "pz": [0] * 7, "pc": {}, "bests": {},
+        "laps": a.get("icu_lap_count") or 1, "indoor": indoor, "world": "Virtuelle Welt" if virtual else None,
+        "route": None, "start": None, "far": None, "far_km": 0.0, "hi": None,
+        "maxalt": round(a["max_altitude"]) if a.get("max_altitude") is not None and not indoor else None,
+        "profile": None, "climb": None, "tops": [],
+        "tmin": a.get("min_temp"), "tmax": a.get("max_temp"), "tavg": a.get("average_temp"),
+        "weight": a.get("icu_weight"), "rhr": a.get("icu_resting_hr"), "athlete": athlete_name,
+        "pool": g == "swim" and (bool(a.get("pool_length")) or indoor), "altfix": False, "src": "api",
+    }
+
+
+def parse_sources(srcs, workers=0):
+    """Liest FIT-Quellen (parallel) ein und entfernt Duplikate."""
+    results = []
+    workers = workers or min(8, os.cpu_count() or 1)
+    if workers > 1 and len(srcs) >= 8:
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for i, r in enumerate(ex.map(analyze_source, srcs, chunksize=4)):
+                    results.append(r)
+                    if (i + 1) % 25 == 0 or i + 1 == len(srcs):
+                        print("   %d/%d" % (i + 1, len(srcs)), end="\r", flush=True)
+            print()
+        except Exception as e:
+            print(L("   (Parallelisierung nicht möglich: %s – arbeite seriell)", "   (Parallel processing not possible: %s – running serially)") % e)
+            results = []
+    if not results:
+        for i, s in enumerate(srcs):
+            results.append(analyze_source(s))
+            if (i + 1) % 10 == 0 or i + 1 == len(srcs):
+                print("   %d/%d" % (i + 1, len(srcs)), end="\r", flush=True)
+        if srcs:
+            print()
+    acts, seen = [], set()
+    for r in results:
+        if not r:
+            continue
+        if "error" in r:
+            print(L("   ⚠️  Übersprungen: %s (%s)", "   ⚠️  Skipped: %s (%s)") % (r["file"], r["error"]))
+            continue
+        key = (r["id"], r["start_utc"])
+        if key in seen:
+            continue
+        seen.add(key)
+        acts.append(r)
+    return acts
+
+
+def choose_years(years, args, interactive):
+    this_year = dt.date.today().year
+    default_year = this_year if this_year in years else years[-1]
+    if args.all_years:
+        return list(years)
+    if args.year:
+        if args.year not in years:
+            raise SystemExit(L("Keine Aktivitäten im Jahr %d. Verfügbar: %s", "No activities in %d. Available: %s") % (args.year, ", ".join(map(str, years))))
+        return [args.year]
+    if len(years) > 1 and interactive:
+        ans = ask(L("📅 Verfügbare Jahre: %s – welches Jahr? [Enter = %d, 'alle' = alle] ",
+                    "📅 Years available: %s – which year? [Enter = %d, 'all' = all] ") %
+                  (", ".join(map(str, years)), default_year)).lower()
+        if ans in ("alle", "all", "a"):
+            return list(years)
+        if ans.isdigit() and int(ans) in years:
+            return [int(ans)]
+        if ans:
+            print(L("   Unbekannte Eingabe – nehme %d.", "   Unknown input – using %d.") % default_year)
+    return [default_year]
 
 
 def est_kcal(a, weight):
@@ -2420,7 +2700,8 @@ def find_sources(paths):
             elif p.lower().endswith((".fit", ".fit.gz")):
                 srcs.append(p)
             continue
-        for root, _, files in os.walk(p):
+        for root, dirs, files in os.walk(p):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
             for f in sorted(files):
                 fp = os.path.join(root, f)
                 if f.lower().endswith((".fit", ".fit.gz")):
@@ -2521,106 +2802,99 @@ def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     paths = args.sources or default_paths(script_dir)
     srcs = find_sources(paths)
-    if not srcs:
-        raise SystemExit(L("❌ Keine FIT-Dateien gefunden in: %s\n   Lege deinen intervals.icu-Export (ZIP) in diesen Ordner: %s",
-                           "❌ No FIT files found in: %s\n   Put your intervals.icu export (ZIP) into this folder: %s") % (", ".join(paths), script_dir))
     api_key = args.api_key.strip()
     cache_dir = os.path.join(script_dir, ".recap_cache")
     athlete = args.athlete
     if not athlete:
         m = re.search(r"(i\d{3,})_fit", " ".join(os.path.basename(str(p)) for p in paths))
-        athlete = m.group(1) if m else "0"
+        athlete = m.group(1) if m else ""
+    has_api_cache = os.path.exists(os.path.join(cache_dir, "api_last.json"))
     if not api_key and not args.offline and interactive:
-        has_cache, complete = False, False
-        try:
-            with open(os.path.join(cache_dir, "intervals_meta_%s.json" % athlete), encoding="utf-8") as f:
-                c_ = json.load(f)
-            has_cache = True
-            complete = "v" in c_ and bool(c_.get("wellness") or c_.get("gear") or
-                                          any(v.get("rpe") or v.get("feel") for v in c_.get("acts", {}).values()))
-        except Exception:
-            pass
-        if has_cache and not complete:
-            print(L("   ⚠️  Gespeichert sind nur Race-Markierungen. Für Gefühl/RPE, Material, Erholung (Wellness)\n"
-                    "       und eFTP bitte einmal den API-Key eingeben – danach wird alles gecacht.",
-                    "   ⚠️  Only race flags are cached. Enter your API key once to also get feel/RPE, gear,\n"
-                    "       wellness and eFTP – everything is cached afterwards."))
-        print(L("🏁 Wettkämpfe, Gefühl, Material & Wellness kommen aus intervals.icu (Settings › Developer Settings › API Key).",
-                "🏁 Races, feel, gear & wellness come from intervals.icu (Settings › Developer Settings › API key)."))
+        print(L("🔑 Am besten mit deinem intervals.icu-API-Key: Dann werden alle Aktivitäten direkt geladen (kein Export nötig),\n"
+                "   inkl. Wettkämpfe, Gefühl/RPE, Material, Wellness und Profilbild. (intervals.icu › Settings › Developer Settings)",
+                "🔑 Best with your intervals.icu API key: all activities are loaded directly (no export needed),\n"
+                "   incl. races, feel/RPE, gear, wellness and your profile photo. (intervals.icu › Settings › Developer Settings)"))
         try:
             import getpass
-            api_key = getpass.getpass(L("   API-Key eingeben (Eingabe unsichtbar, Enter = %s): ", "   Enter API key (input hidden, Enter = %s): ") %
-                                      (L("gespeicherte Daten nutzen", "use cached data") if complete else
-                                       L("nur Race-Daten aus dem Cache", "cached race flags only") if has_cache else
-                                       L("ohne intervals.icu-Daten", "skip"))).strip()
+            api_key = getpass.getpass(L("   API-Key (Eingabe unsichtbar, Enter = %s): ", "   API key (input hidden, Enter = %s): ") % (
+                L("FIT-Dateien nutzen", "use FIT files") if srcs else
+                L("gespeicherte Daten nutzen", "use saved data") if has_api_cache else L("überspringen", "skip"))).strip()
         except (EOFError, KeyboardInterrupt):
             api_key = ""
             print()
-    print(L("🔎 %d FIT-Dateien gefunden – analysiere …", "🔎 Found %d FIT files – analysing …") % len(srcs))
+
+    # 1) intervals.icu-API bevorzugt, 2) sonst FIT-Dateien
+    api = None
+    if api_key or not srcs:
+        try:
+            api = fetch_api_data(athlete, api_key, cache_dir, offline=args.offline)
+        except urllib.error.HTTPError as e:
+            print(L("   ⚠️  intervals.icu-API: HTTP %s – API-Key prüfen.%s", "   ⚠️  intervals.icu API: HTTP %s – check your API key.%s") % (
+                e.code, L(" Nutze die FIT-Dateien.", " Using the FIT files.") if srcs else ""))
+        except Exception as e:
+            print(L("   ⚠️  intervals.icu nicht erreichbar (%s).%s", "   ⚠️  intervals.icu not reachable (%s).%s") % (
+                e, L(" Nutze die FIT-Dateien.", " Using the FIT files.") if srcs else ""))
+    if api is None and not srcs:
+        raise SystemExit(L("❌ Keine Daten: Gib deinen intervals.icu-API-Key ein (empfohlen) oder lege deinen FIT-Export (ZIP)\n"
+                           "   in diesen Ordner: %s", "❌ No data: enter your intervals.icu API key (recommended) or put your FIT export (ZIP)\n"
+                           "   into this folder: %s") % script_dir)
 
     t0 = time.time()
-    results = []
-    workers = args.workers or min(8, os.cpu_count() or 1)
-    if workers > 1 and len(srcs) >= 8:
-        try:
-            from concurrent.futures import ProcessPoolExecutor
-            with ProcessPoolExecutor(max_workers=workers) as ex:
-                for i, r in enumerate(ex.map(analyze_source, srcs, chunksize=4)):
-                    results.append(r)
-                    if (i + 1) % 25 == 0 or i + 1 == len(srcs):
-                        print("   %d/%d" % (i + 1, len(srcs)), end="\r", flush=True)
-            print()
-        except Exception as e:
-            print(L("   (Parallelisierung nicht möglich: %s – arbeite seriell)", "   (Parallel processing not possible: %s – running serially)") % e)
-            results = []
-    if not results:
-        for i, s in enumerate(srcs):
-            results.append(analyze_source(s))
-            if (i + 1) % 10 == 0 or i + 1 == len(srcs):
-                print("   %d/%d" % (i + 1, len(srcs)), end="\r", flush=True)
-        print()
-
-    acts, seen = [], set()
-    for r in results:
-        if not r:
-            continue
-        if "error" in r:
-            print(L("   ⚠️  Übersprungen: %s (%s)", "   ⚠️  Skipped: %s (%s)") % (r["file"], r["error"]))
-            continue
-        key = (r["id"], r["start_utc"])
-        if key in seen:
-            continue
-        seen.add(key)
-        acts.append(r)
+    avatar = None
+    if api:
+        prof = api.get("profile") or {}
+        athlete = prof.get("id") or athlete or "0"
+        avatar = prof.get("avatar")
+        if prof.get("name") and not args.name:
+            args.name = prof["name"]
+        if prof.get("timezone") and not DEFAULT_TZ:
+            globals()["DEFAULT_TZ"] = prof["timezone"]
+        usable = [a for a in api["acts"] if a.get("type") and a.get("start_date_local") and a.get("id")]
+        skipped = len(api["acts"]) - len(usable)
+        if not usable and not srcs:
+            raise SystemExit(L("❌ In intervals.icu wurden keine lesbaren Aktivitäten gefunden.", "❌ No readable activities found in intervals.icu."))
+        years = sorted({int(a["start_date_local"][:4]) for a in usable})
+        targets = choose_years(years, args, interactive) if years else []
+        want = [str(a["id"]) for a in usable if int(a["start_date_local"][:4]) in targets]
+        fit_files = download_fits(athlete, api.get("auth"), want, os.path.join(cache_dir, "fit_%s" % athlete), args.offline)
+        if fit_files or srcs:
+            print(L("🔎 Analysiere %d FIT-Dateien …", "🔎 Analysing %d FIT files …") % (len(fit_files) + len(srcs)))
+        parsed = parse_sources(fit_files + srcs, args.workers)
+        by_id = {}
+        for r in parsed:
+            by_id.setdefault(r["id"], r)
+        acts, starts = [], set()
+        for a in usable:
+            r = by_id.pop(str(a["id"]), None) or activity_from_api(a, args.name)
+            acts.append(r)
+            starts.add(r["start_utc"] // 120)
+        extra = [r for r in by_id.values() if not ({r["start_utc"] // 120 - 1, r["start_utc"] // 120, r["start_utc"] // 120 + 1} & starts)]
+        acts += extra
+        n_sum = sum(1 for a in acts if a.get("src") == "api")
+        print(L("✅ %d Aktivitäten (%d mit allen Details%s) in %.1f s", "✅ %d activities (%d with full detail%s) in %.1f s") % (
+            len(acts), len(acts) - n_sum, L(", %d aus lokalen FIT-Dateien", ", %d from local FIT files") % len(extra) if extra else "", time.time() - t0))
+        if skipped:
+            print(L("   ℹ️  %d Aktivität(en) (z. B. von Strava importiert) gibt die API nicht heraus – lege dafür einen FIT-Export\n"
+                    "       neben das Skript, dann werden sie ergänzt.",
+                    "   ℹ️  %d activity(ies) (e.g. imported from Strava) aren't available via the API – put a FIT export next to\n"
+                    "       the script to include them.") % skipped)
+    else:
+        print(L("🔎 %d FIT-Dateien gefunden – analysiere …", "🔎 Found %d FIT files – analysing …") % len(srcs))
+        acts = parse_sources(srcs, args.workers)
+        print(L("✅ %d Aktivitäten eingelesen in %.1f s", "✅ Read %d activities in %.1f s") % (len(acts), time.time() - t0))
+        athlete = athlete or "0"
     if not acts:
         raise SystemExit(L("Keine auswertbaren Aktivitäten gefunden.", "No usable activities found."))
-    print(L("✅ %d Aktivitäten eingelesen in %.1f s", "✅ Read %d activities in %.1f s") % (len(acts), time.time() - t0))
 
-    IV.update(fetch_intervals_meta(athlete, api_key, {int(a["date"][:4]) for a in acts}, cache_dir, offline=args.offline))
+    IV.update(fetch_intervals_meta(athlete, api_key, {int(a["date"][:4]) for a in acts}, cache_dir, offline=args.offline,
+                                   prefetched=api["acts"] if api and api_key else None))
     apply_intervals_meta(acts, IV.get("acts", {}))
     SUMMITS.update(cache_dir=cache_dir, offline=args.offline)
 
     years = sorted({int(a["date"][:4]) for a in acts})
-    this_year = dt.date.today().year
-    default_year = this_year if this_year in years else years[-1]
-    if args.all_years:
-        targets = years
-    elif args.year:
-        if args.year not in years:
-            raise SystemExit(L("Keine Aktivitäten im Jahr %d. Verfügbar: %s", "No activities in %d. Available: %s") % (args.year, ", ".join(map(str, years))))
-        targets = [args.year]
-    else:
-        targets = [default_year]
-        if len(years) > 1 and interactive:
-            ans = ask(L("📅 Verfügbare Jahre: %s – welches Jahr? [Enter = %d, 'alle' = alle] ",
-                        "📅 Years available: %s – which year? [Enter = %d, 'all' = all] ") %
-                      (", ".join(map(str, years)), default_year)).lower()
-            if ans in ("alle", "all", "a"):
-                targets = years
-            elif ans.isdigit() and int(ans) in years:
-                targets = [int(ans)]
-            elif ans:
-                print(L("   Unbekannte Eingabe – nehme %d.", "   Unknown input – using %d.") % default_year)
+    if not api:
+        targets = choose_years(years, args, interactive)
+    targets = [y for y in targets if y in years] or [years[-1]]
 
     geo = Geocoder(os.path.join(script_dir, ".recap_geocache.json"), enabled=not args.offline,
                    limit=args.geocode_limit)
@@ -2633,6 +2907,7 @@ def main():
         report["meta"]["lang"] = LANG
         if LANG == "en":
             report = en_report(report)
+        report["meta"]["avatar"] = avatar
         for dz in designs:
             DESIGN = DESIGNS[dz]
             siblings = {}
@@ -3233,6 +3508,7 @@ body{font-family:'Inter Tight',Inter,system-ui,sans-serif;color:var(--fg);letter
 /* UI */
 .chip,.btn,.cta,.opt,.storybtn{border-radius:0!important}
 .storybtn{font-family:var(--mono);font-weight:500;font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;background:transparent;border:1px solid var(--line)}
+.avatar{padding:3px}.avatar::before{background:var(--fg);animation:none}.avatar::after{display:none}.avatar img{border-color:var(--ink);filter:grayscale(.25) contrast(1.05)}
 .chip,.btn{font-family:var(--mono);font-weight:500;font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;background:transparent;border:1px solid var(--line)}
 .chip.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
 .cta{background:var(--fg);color:var(--ink);font-family:var(--mono);font-weight:700;font-size:.8rem;letter-spacing:.16em;text-transform:uppercase;box-shadow:none;padding:18px 34px}
@@ -3366,6 +3642,7 @@ body{font-family:'Space Grotesk',Inter,system-ui,sans-serif;letter-spacing:-.01e
 .bo-no small{display:block;font-size:.5rem;letter-spacing:.12em;margin-top:-2px;text-align:center}
 .in .bo-no{transform:rotate(12deg) scale(1)}
 body.story .bo-no{display:none}
+.avatar{padding:0}.avatar::before{inset:-6px;background:var(--c3);border:3px solid var(--ink);box-shadow:6px 6px 0 var(--ink);animation:none}.avatar::after{display:none}.avatar img{border:3px solid var(--ink)}
 .storybtn{font-family:var(--display);font-weight:700;background:var(--ink);border:2px solid var(--ink);box-shadow:4px 4px 0 rgba(0,0,0,.5)}
 @media (max-width:700px){.bo-no{width:62px;height:62px;font-size:1rem;top:4vh}.b1{width:60vmax;height:60vmax}}
 """
@@ -3946,6 +4223,14 @@ body.story .slide{scroll-snap-align:start}
 
 @media(max-width:700px){#dots{display:none}.slide{padding:10vh 5vw 8vh}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.reveal,.pop{opacity:1;transform:none;filter:none}}
+/* ==== Profilbild ==== */
+.avatar{position:relative;width:120px;height:120px;border-radius:50%;margin:0 auto 22px;padding:5px;isolation:isolate;flex:none}
+.avatar::before{content:"";position:absolute;inset:0;border-radius:50%;z-index:-1;background:conic-gradient(from 0deg,var(--c1),var(--c2),var(--c3),var(--c1));animation:avspin 7s linear infinite}
+.avatar::after{content:"";position:absolute;inset:-18px;border-radius:50%;z-index:-2;background:radial-gradient(circle,color-mix(in srgb,var(--c3) 50%,transparent),transparent 68%);filter:blur(10px);animation:avglow 3.5s ease-in-out infinite alternate}
+.avatar img{display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;border:4px solid var(--base);background:var(--base)}
+.avatar.sm{width:88px;height:88px;padding:4px;margin-bottom:16px}
+@keyframes avspin{to{transform:rotate(360deg)}}
+@keyframes avglow{from{opacity:.45;transform:scale(.92)}to{opacity:.9;transform:scale(1.06)}}
 /* ==== Animations-Engine v4 ==== */
 :root{--tm:1.8}
 .reveal{transition:opacity calc(1.1s*var(--tm)) var(--ease) var(--d,0s),transform calc(1.3s*var(--tm)) var(--ease) var(--d,0s),filter calc(1.1s*var(--tm)) var(--ease) var(--d,0s),clip-path calc(1.3s*var(--tm)) var(--ease) var(--d,0s)}
@@ -4056,6 +4341,7 @@ const slide=(id,title,theme,html,enter)=>{if(!HIDE.has(id))S.push({id,title,them
 function delta(k){if(!P||!P[k])return'';const p=(T[k]-P[k])/P[k]*100;return `<span class="delta ${p<0?'neg':''}" title="${M.year-1}: ${nf(P[k])}${M.prev_ytd?' (gleicher Zeitraum)':''}">${p<0?'▼':'▲'} ${nf(Math.abs(p))} % vs. ${M.year-1}${M.prev_ytd?' (bis heute)':''}</span>`}
 const stat=(v,l,u,dec,i,dk)=>`<div class="stat reveal" style="--d:${.15+i*.08}s"><div class="num" data-count="${v}" data-dec="${dec||0}">0</div><div class="unit">${u||'&nbsp;'}</div><div class="lbl">${l}</div>${dk?delta(dk):''}</div>`;
 function kpis(a){const k=[`⏱ ${fdur(a.dur)}`];if(a.dist)k.push(`📏 ${dist(a)}`);if(a.asc)k.push(`⛰ ${nf(a.asc)} Hm`);if(a.load)k.push(`🔥 ${nf(a.load)} TSS`);return `<div class="kpis">${k.map(x=>`<span>${x}</span>`).join('')}</div>`}
+const avatarHTML=c=>M.avatar?`<div class="avatar pop ${c}" style="--d:0s"><img src="${M.avatar}" alt=""></div>`:'';
 const where=a=>a.world?'🖥️ Zwift · '+esc(a.world):a.place?'📍 '+esc(a.place)+(a.dest?' → '+esc(a.dest):''):a.indoor?'🏠 Indoor':'';
 
 function routeSVG(id,color){
@@ -4079,7 +4365,7 @@ function yearNav(){const ys=M.years||[];if(ys.length<2)return'';const sib=M.sibl
 /* ---------- 1. Intro ---------- */
 {const em=[...new Set(D.bySport.map(s=>ge(s.g)))].concat(['🔥','💪','⚡','🏆']);
  const fl=Array.from({length:22},(_,i)=>`<span style="left:${(i*37)%100}%;animation-duration:${12+(i*7)%11}s;animation-delay:${(i*1.3)%9}s">${em[i%em.length]}</span>`).join('');
- slide('intro','Start','intro',`<div class="center">
+ slide('intro','Start','intro',`<div class="center">${avatarHTML('')}
   <div class="kicker reveal">intervals.icu · Dein Jahresrückblick</div>
   <h1 class="mega">${String(M.year).split('').map((c,i)=>`<span style="--i:${i}">${c}</span>`).join('')}</h1>
   <p class="lead reveal" style="--d:.7s">Hey <b>${esc(M.name)}</b>! Ein ganzes Jahr Schweiß, Kilometer und Glücksmomente – verpackt in Karten, Kurven und ein paar Quizfragen.<br>Rate mit, bevor wir auflösen!</p>
@@ -4467,7 +4753,7 @@ const hasR=Object.keys(D.routes).length>0;
 const LAYS=[['overview','📊 Übersicht'],hasR&&['tracks','🛰️ Meine Spuren'],hasR&&['tour','🏆 Top-Tour'],['sports','🍩 Sport-Mix'],['months','📈 Monate'],D.records.length&&['records','🥇 Rekorde'],['persona','✨ Persönlichkeit']].filter(Boolean);
 const FMTS=[['story','Story 9:16',1920],['post','Post 4:5',1350],['square','Quadrat 1:1',1080]];
 const SH={fmt:'story',lay:hasR?'tracks':'overview',pal:0,stats:['count','hours','km','asc','days','streak'],name:true,persona:true};
-slide('outro','Teilen','outro',`<div class="center"><div class="kicker reveal">Das war ${M.year}</div>
+slide('outro','Teilen','outro',`<div class="center">${avatarHTML('sm')}<div class="kicker reveal">Das war ${M.year}</div>
  <h2 class="big">Danke für ein <span class="hl">starkes Jahr</span>, ${esc(M.name)}!</h2>
  <p class="lead reveal" style="--d:.2s">${nf(T.count)} Einheiten · ${nf(T.hours)} Stunden · ${nf(T.km)} km · ${nf(T.ascent)} Hm.<br>${D.tri?`Und jetzt: ${esc(D.tri.race)}. Wir sehen uns an der Startlinie! 🏁`:`Auf ein noch besseres ${M.year+1}! 🚀`}</p>${yearNav()}</div>
  <div class="studio"><div class="studio-prev reveal" style="--d:.3s"><canvas id="sharecv" width="1080" height="1920"></canvas><div class="studio-load" id="shload">🛰️ Lade Satellitenbild …</div></div>
@@ -4522,6 +4808,10 @@ const LAY={
   x.font=F(700,26);let tx=b.x,ty=y+40;x.textAlign='left';const tags=Pp.tags.slice(0,6),rowsW=[];let row=[],rw=0;tags.forEach(t=>{const w=x.measureText(t).width+44;if(rw+w>b.w&&row.length){rowsW.push([row,rw]);row=[];rw=0}row.push([t,w]);rw+=w+12});if(row.length)rowsW.push([row,rw]);
   rowsW.forEach(([row,w])=>{tx=b.x+(b.w-w+12)/2;row.forEach(([t,tw])=>{if(ty>b.y+b.h-200)return;x.fillStyle='rgba(255,255,255,.12)';rr(x,tx,ty,tw,56,28);x.fill();x.fillStyle='#fff';x.fillText(t,tx+22,ty+38);tx+=tw+12});ty+=70});
   statGrid(x,{x:b.x,y:b.y+b.h-160,w:b.w,h:160},SH.stats.slice(0,3),3)}};
+async function drawAvatar(x,cx,cy,r,p){if(!SH.name||!M.avatar)return;const im=await loadImg(M.avatar);if(!im)return;x.save();
+ const g=x.createLinearGradient(cx-r,cy-r,cx+r,cy+r);g.addColorStop(0,p[4]);g.addColorStop(1,p[2]);x.fillStyle=g;x.beginPath();x.arc(cx,cy,r+9,0,Math.PI*2);x.fill();
+ x.fillStyle=p[1];x.beginPath();x.arc(cx,cy,r+3,0,Math.PI*2);x.fill();x.beginPath();x.arc(cx,cy,r,0,Math.PI*2);x.clip();
+ const k=Math.max(2*r/im.width,2*r/im.height);x.drawImage(im,cx-im.width*k/2,cy-im.height*k/2,im.width*k,im.height*k);x.restore()}
 async function drawCard(){const tok=++drawTok;try{await(document.fonts?document.fonts.ready:Promise.resolve())}catch(e){}
  const W=1080,H=FMTS.find(f=>f[0]===SH.fmt)[2],c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d'),p=PALS[SH.pal];
  $('#shload').classList.toggle('on',SH.lay==='tracks'||SH.lay==='tour');
@@ -4530,7 +4820,7 @@ async function drawCard(){const tok=++drawTok;try{await(document.fonts?document.
  x.strokeStyle='rgba(255,255,255,.045)';x.lineWidth=1;for(let i=60;i<W;i+=60){x.beginPath();x.moveTo(i,0);x.lineTo(i,H);x.stroke()}for(let i=60;i<H;i+=60){x.beginPath();x.moveTo(0,i);x.lineTo(W,i);x.stroke()}
  x.strokeStyle='rgba(255,255,255,.16)';x.lineWidth=2;rr(x,36,36,W-72,H-72,36);x.stroke();
  const big=H>=1900?250:H>=1300?210:170;let y=SH.fmt==='square'?110:140;x.fillStyle=p[4];x.font=F(800,28);sp(x,'MEIN JAHR IN BEWEGUNG',80,y,5);
- y+=big*.9;x.fillStyle='#fff';x.font=F(900,big,1);x.fillText(String(M.year),68,y);if(SH.name){y+=68;x.font=F(800,52,1);x.fillText(fitT(x,M.name,W-160),80,y)}y+=40;
+ y+=big*.9;x.fillStyle='#fff';x.font=F(900,big,1);x.fillText(String(M.year),68,y);await drawAvatar(x,W-80-Math.round(big*.4),y-big*.36,Math.round(big*.4),p);if(SH.name){y+=68;x.font=F(800,52,1);x.fillText(fitT(x,M.name,W-160),80,y)}y+=40;
  const foot=H-76;await LAY[SH.lay](x,{x:80,y:y+10,w:W-160,h:foot-80-(y+10)},p);if(tok!==drawTok)return;
  x.textAlign='left';x.fillStyle='#fff';x.font=F(800,32);if(SH.persona&&SH.lay!=='persona')x.fillText(fitT(x,`${D.persona.emoji} ${D.persona.title}`,W-560),80,foot);
  x.textAlign='right';x.fillStyle='rgba(255,255,255,.6)';x.font=F(600,24);x.fillText(`intervals.icu · Wrapped ${M.year}`,W-80,foot);x.textAlign='left';
