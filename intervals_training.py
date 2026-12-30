@@ -41,6 +41,8 @@ try:
     import intervals_recap as R
 except ImportError:
     raise SystemExit("intervals_recap.py not found – please keep it in the same folder as intervals_training.py.")
+if not all(hasattr(R, f) for f in ("add_common_args", "load_data", "open_in_browser")):
+    raise SystemExit("intervals_recap.py is outdated (%s) – please use the latest version together with intervals_training.py." % R.__file__)
 from intervals_recap import GROUPS, IV_GROUP, PC_DURS, RUN_BESTS, L, fnum, fpace, is_race  # noqa: E402
 
 TRAINING_DETAIL_DAYS = 730   # mit API-Key: Detaildaten (FIT) der letzten 2 Jahre laden

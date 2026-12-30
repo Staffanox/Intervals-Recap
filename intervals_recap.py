@@ -5,6 +5,7 @@ Intervals.icu Jahresrückblick ("Wrapped") – Generator
 ======================================================
 
 Erzeugt eine interaktive, animierte HTML-Seite mit einem detaillierten Jahresrückblick.
+Die Trainingsanalyse für Wochen & Monate ist ein eigenes Skript: intervals_training.py (nutzt diese Datei).
 Datenquelle: bevorzugt direkt intervals.icu per API-Key (alle Aktivitäten, Profilbild, Wellness …),
 ohne Key die FIT-Dateien (z. B. Export von intervals.icu) neben dem Skript.
 
@@ -872,6 +873,36 @@ def build_activity(fname, msgs):
                 pz[z] += d
     if not work and work_rec:
         work = work_rec
+    pwh = Counter()
+    if has_power and group == "ride":
+        for i in range(n - 1):
+            d = ts[i + 1] - ts[i]
+            if 0 < d <= 30 and pw[i] is not None:
+                pwh[int(pw[i]) // 10] += d
+
+    # ---- Aerobe Entkopplung (Pa:HR bzw. Pw:HR, 1. vs. 2. Hälfte der Bewegungszeit)
+    dec = None
+    if group in ("run", "ride") and n > 600 and (group == "run" or has_power):
+        pts = []
+        for i in range(n - 1):
+            d = ts[i + 1] - ts[i]
+            h, sp_ = hr[i], spd[i]
+            if not (0 < d <= 10) or not h or sp_ is None or sp_ < 1.0:
+                continue
+            o = pw[i] if group == "ride" else sp_
+            if o is not None:
+                pts.append((d, h, o))
+        tot = sum(p[0] for p in pts)
+        if tot >= 1800:
+            half, acc, h1, h2 = tot / 2.0, 0.0, [0.0, 0.0], [0.0, 0.0]
+            for d, h, o in pts:
+                tgt = h1 if acc < half else h2
+                tgt[0] += h * d
+                tgt[1] += o * d
+                acc += d
+            if h1[0] and h2[0] and h1[1]:
+                r1, r2 = h1[1] / h1[0], h2[1] / h2[0]
+                dec = round((r1 - r2) / r1 * 100, 1)
     if group == "run":
         revs *= 2  # FIT: Lauf-Kadenz = Doppelschritte/min
 
@@ -1003,6 +1034,7 @@ def build_activity(fname, msgs):
         "route": route, "start": start_pt, "far": far_pt, "far_km": round(far_km, 2),
         "hi": hi_pt, "maxalt": round(max_alt) if max_alt is not None else None,
         "profile": profile, "climb": climb, "tops": tops,
+        "pwh": sorted(pwh.items()), "dec": dec,
         "tmin": min(tv) if tv else None, "tmax": max(tv) if tv else None,
         "tavg": round(sum(tv) / len(tv), 1) if tv else None,
         "weight": prof.get("weight"), "rhr": prof.get("resting_heart_rate"),
@@ -1274,7 +1306,7 @@ API_FIELDS = ("id,name,type,sub_type,race,start_date,start_date_local,moving_tim
               "icu_weighted_avg_watts,icu_ftp,icu_training_load,icu_intensity,icu_joules,calories,max_speed,"
               "average_cadence,trainer,average_temp,min_temp,max_temp,max_altitude,icu_lap_count,icu_weight,"
               "icu_resting_hr,source,file_type,stream_types,icu_rpe,perceived_exertion,feel,gear,icu_rolling_ftp,"
-              "icu_pm_ftp_watts,icu_ctl,icu_atl,pool_length")
+              "icu_pm_ftp_watts,icu_ctl,icu_atl,pool_length,decoupling")
 
 
 def _iv_auth(key):
@@ -1322,7 +1354,9 @@ def fetch_api_data(athlete, key, cache_dir, offline=False):
     aid = str(prof.get("id") or athlete or "0")
     profile = {"id": aid, "name": (prof.get("firstname") or prof.get("name") or "").strip(),
                "full_name": prof.get("name"), "timezone": prof.get("timezone"), "city": prof.get("city"),
-               "country": prof.get("country"), "avatar_url": prof.get("profile_medium")}
+               "country": prof.get("country"), "avatar_url": prof.get("profile_medium"),
+               "sports": [{k: s.get(k) for k in ("types", "ftp", "lthr", "max_hr", "hr_zones", "hr_zone_names", "power_zones",
+                                                 "power_zone_names", "threshold_pace")} for s in prof.get("sportSettings") or []]}
     newest = (dt.date.today() + dt.timedelta(days=1)).isoformat()
     try:
         q = urllib.parse.urlencode({"oldest": "1990-01-01", "newest": newest, "fields": API_FIELDS})
@@ -1469,6 +1503,7 @@ def activity_from_api(a, athlete_name=None):
         "tmin": a.get("min_temp"), "tmax": a.get("max_temp"), "tavg": a.get("average_temp"),
         "weight": a.get("icu_weight"), "rhr": a.get("icu_resting_hr"), "athlete": athlete_name,
         "pool": g == "swim" and (bool(a.get("pool_length")) or indoor), "altfix": False, "src": "api",
+        "dec": a.get("decoupling"), "pwh": [],
     }
 
 
@@ -2735,7 +2770,7 @@ def setup_console():
             pass
 
 
-def choose_language_and_design(args, interactive):
+def choose_language_and_design(args, interactive, ask_design=True):
     global LANG
     lang = (args.lang or os.environ.get("RECAP_LANG") or LANGUAGE).lower()
     LANG = "de" if lang.startswith("de") else "en"
@@ -2750,7 +2785,7 @@ def choose_language_and_design(args, interactive):
     names = list(DESIGNS)
     if design not in DESIGNS and design != "all":
         design = "classic"
-    if interactive and not args.design and not os.environ.get("RECAP_DESIGN"):
+    if interactive and ask_design and not args.design and not os.environ.get("RECAP_DESIGN"):
         print(L("🎨 Welches Design?", "🎨 Which design?"))
         for i, k in enumerate(names, 1):
             print("   [%d] %-10s %s" % (i, DESIGNS[k]["label"], DESIGNS[k][LANG]))
@@ -2765,41 +2800,11 @@ def choose_language_and_design(args, interactive):
     return names if design == "all" else [design]
 
 
-def main():
-    setup_console()
-    ap = argparse.ArgumentParser(description="Creates an interactive, animated year in review (HTML) from your FIT files.")
-    ap.add_argument("sources", nargs="*", help="Folders, ZIP or FIT files (default: *fit* folders/ZIPs next to the script)")
-    ap.add_argument("--lang", choices=["en", "de"], help="Language: en (default) or de (also: env RECAP_LANG)")
-    ap.add_argument("--design", choices=list(DESIGNS) + ["all"], help="Design: %s or all (default: %s)" % ("/".join(DESIGNS), DEFAULT_DESIGN))
-    ap.add_argument("--year", type=int, help="Year of the review (default: current year)")
-    ap.add_argument("--all-years", action="store_true", help="Create one review per year found in the data")
-    ap.add_argument("--out", help="Output file (default: Year_in_Review_<year>.html next to the script)")
-    ap.add_argument("--name", help="Display name")
-    ap.add_argument("--ftp", type=int, help="FTP in watts (overrides file values)")
-    ap.add_argument("--maxhr", type=int, help="Max heart rate (for HR zones)")
-    ap.add_argument("--weight", type=float, help="Body weight in kg")
-    ap.add_argument("--api-key", default=os.environ.get("INTERVALS_API_KEY", ""),
-                    help="intervals.icu API key (races, feel/RPE, gear, wellness; asked at start if omitted; never stored)")
-    ap.add_argument("--athlete", default=os.environ.get("INTERVALS_ATHLETE_ID", ""),
-                    help="intervals.icu athlete ID, e.g. i123456 (default: from file names, else 0 = your own account)")
-    ap.add_argument("--race", default="", help="Comma-separated activity IDs that should also count as races")
-    ap.add_argument("--no-race", default="", help="Comma-separated activity IDs that are not races")
-    ap.add_argument("--goal-date", "--race-date", dest="race_date", default="",
-                    help="Date of your triathlon season goal (YYYY-MM-DD) – enables the 'Road to …' slide")
-    ap.add_argument("--goal", "--race-name", dest="race_name", default="", help="Name of the season goal, e.g. 'IRONMAN 70.3 Kraichgau'")
-    ap.add_argument("--offline", action="store_true", help="Don't look anything up online (place names, summits, API)")
-    ap.add_argument("--geocode-limit", type=int, default=80, help="Max. new geocoding requests (1/s)")
-    ap.add_argument("--workers", type=int, default=0, help="Parallel processes (0 = auto)")
-    ap.add_argument("--no-open", action="store_true", help="Don't open the HTML automatically")
-    ap.add_argument("--no-menu", action="store_true", help="Don't ask anything, use defaults (for scripts/Colab)")
-    ap.add_argument("--show-all", action="store_true", help="Show all slides and tiles (no curation)")
-    args = ap.parse_args()
-    interactive = sys.stdin.isatty() and not args.no_menu
-    designs = choose_language_and_design(args, interactive)
-
+def load_data(args, interactive, script_dir, pick_years=True, detail_since=None):
+    """Gemeinsamer Datenteil (auch für intervals_training.py): API-Key-Abfrage, intervals.icu bzw. FIT-Dateien
+    einlesen, Metadaten anwenden. pick_years = Jahr(e) abfragen; detail_since = FIT-Details ab diesem Datum laden."""
     MANUAL_RACE_IDS.extend(x.strip() for x in args.race.split(",") if x.strip())
     MANUAL_NO_RACE_IDS.extend(x.strip() for x in args.no_race.split(",") if x.strip())
-    script_dir = os.path.dirname(os.path.abspath(__file__))
     paths = args.sources or default_paths(script_dir)
     srcs = find_sources(paths)
     api_key = args.api_key.strip()
@@ -2854,8 +2859,9 @@ def main():
         if not usable and not srcs:
             raise SystemExit(L("❌ In intervals.icu wurden keine lesbaren Aktivitäten gefunden.", "❌ No readable activities found in intervals.icu."))
         years = sorted({int(a["start_date_local"][:4]) for a in usable})
-        targets = choose_years(years, args, interactive) if years else []
-        want = [str(a["id"]) for a in usable if int(a["start_date_local"][:4]) in targets]
+        targets = choose_years(years, args, interactive) if years and pick_years else []
+        since = detail_since or "9999"
+        want = [str(a["id"]) for a in usable if int(a["start_date_local"][:4]) in targets or a["start_date_local"][:10] >= since]
         fit_files = download_fits(athlete, api.get("auth"), want, os.path.join(cache_dir, "fit_%s" % athlete), args.offline)
         if fit_files or srcs:
             print(L("🔎 Analysiere %d FIT-Dateien …", "🔎 Analysing %d FIT files …") % (len(fit_files) + len(srcs)))
@@ -2892,15 +2898,70 @@ def main():
     SUMMITS.update(cache_dir=cache_dir, offline=args.offline)
 
     years = sorted({int(a["date"][:4]) for a in acts})
-    if not api:
-        targets = choose_years(years, args, interactive)
-    targets = [y for y in targets if y in years] or [years[-1]]
+    if not pick_years:
+        targets = []
+    else:
+        if not api:
+            targets = choose_years(years, args, interactive)
+        targets = [y for y in targets if y in years] or [years[-1]]
+    return argparse.Namespace(acts=acts, api=api, api_key=api_key, athlete=athlete, avatar=avatar, years=years,
+                              targets=targets, cache_dir=cache_dir,
+                              sports=(api or {}).get("profile", {}).get("sports") if api else None)
+
+
+def add_common_args(ap):
+    ap.add_argument("sources", nargs="*", help="Folders, ZIP or FIT files (default: *fit* folders/ZIPs next to the script)")
+    ap.add_argument("--lang", choices=["en", "de"], help="Language: en (default) or de (also: env RECAP_LANG)")
+    ap.add_argument("--name", help="Display name")
+    ap.add_argument("--ftp", type=int, help="FTP in watts (overrides file values)")
+    ap.add_argument("--maxhr", type=int, help="Max heart rate (for HR zones)")
+    ap.add_argument("--weight", type=float, help="Body weight in kg")
+    ap.add_argument("--api-key", default=os.environ.get("INTERVALS_API_KEY", ""),
+                    help="intervals.icu API key (loads all activities, races, feel/RPE, gear, wellness; asked at start if omitted; never stored)")
+    ap.add_argument("--athlete", default=os.environ.get("INTERVALS_ATHLETE_ID", ""),
+                    help="intervals.icu athlete ID, e.g. i123456 (default: from file names, else 0 = your own account)")
+    ap.add_argument("--race", default="", help="Comma-separated activity IDs that should also count as races")
+    ap.add_argument("--no-race", default="", help="Comma-separated activity IDs that are not races")
+    ap.add_argument("--offline", action="store_true", help="Don't look anything up online (place names, summits, API)")
+    ap.add_argument("--geocode-limit", type=int, default=80, help="Max. new geocoding requests (1/s)")
+    ap.add_argument("--workers", type=int, default=0, help="Parallel processes (0 = auto)")
+    ap.add_argument("--no-open", action="store_true", help="Don't open the HTML automatically")
+    ap.add_argument("--no-menu", action="store_true", help="Don't ask anything, use defaults (for scripts/Colab)")
+
+
+def open_in_browser(paths):
+    try:
+        import pathlib
+        for p_ in paths:
+            webbrowser.open(pathlib.Path(p_).resolve().as_uri())
+    except Exception:
+        pass
+
+
+def main():
+    setup_console()
+    ap = argparse.ArgumentParser(description="Creates an interactive, animated year in review (HTML) from intervals.icu or FIT files.")
+    add_common_args(ap)
+    ap.add_argument("--design", choices=list(DESIGNS) + ["all"], help="Design: %s or all (default: %s)" % ("/".join(DESIGNS), DEFAULT_DESIGN))
+    ap.add_argument("--year", type=int, help="Year of the review (default: current year)")
+    ap.add_argument("--all-years", action="store_true", help="Create one review per year found in the data")
+    ap.add_argument("--out", help="Output file (default: Year_in_Review_<year>.html next to the script)")
+    ap.add_argument("--goal-date", "--race-date", dest="race_date", default="",
+                    help="Date of your triathlon season goal (YYYY-MM-DD) – enables the 'Road to …' slide")
+    ap.add_argument("--goal", "--race-name", dest="race_name", default="", help="Name of the season goal, e.g. 'IRONMAN 70.3 Kraichgau'")
+    ap.add_argument("--show-all", action="store_true", help="Show all slides and tiles (no curation)")
+    args = ap.parse_args()
+    interactive = sys.stdin.isatty() and not args.no_menu
+    designs = choose_language_and_design(args, interactive)
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    data = load_data(args, interactive, script_dir, pick_years=True)
+    acts, years, targets, avatar = data.acts, data.years, data.targets, data.avatar
+    written = []
 
     geo = Geocoder(os.path.join(script_dir, ".recap_geocache.json"), enabled=not args.offline,
                    limit=args.geocode_limit)
     css_tag, js_tag = leaflet_tags(os.path.join(script_dir, ".recap_cache"), offline=args.offline)
     out_dir = os.path.dirname(os.path.abspath(args.out)) if args.out and len(targets) == 1 and len(designs) == 1 else script_dir
-    written = []
     global DESIGN
     for year in targets:
         report = build_report(acts, year, geo, args)
@@ -2947,11 +3008,7 @@ def main():
         print(L("\nℹ️  Andere Jahre: beim Start ein anderes Jahr wählen oder --year <JAHR> bzw. --all-years",
                 "\nℹ️  Other years: pick another year at the start, or use --year <YEAR> / --all-years"))
     if not args.no_open and written:
-        try:
-            import pathlib
-            webbrowser.open(pathlib.Path(written[-1]).resolve().as_uri())
-        except Exception:
-            pass
+        open_in_browser([written[-1]])
 
 
 # Minimaler JS-Lexer: trennt Code von String-/Template-Literal-Text (für die Übersetzung)
